@@ -4,7 +4,9 @@ A C++17 proxy that stops a short server slowdown from turning into an outage tha
 
 ## Try it in your browser
 
-`docs/index.html` is an interactive simulator that follows the same rules as the C++ code. Slow the server, crash a proxy, and watch the requests move. It runs in any browser, with nothing to install.
+**[Open the interactive simulator](https://apoorvajainrp21.github.io/retry-storm-proxy/)**
+
+Slow the server, crash a proxy, and watch the requests move. It follows the same rules as the C++ code, and there is nothing to install. The source is in `index.html`.
 
 ## The problem
 
