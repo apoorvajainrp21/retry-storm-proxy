@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Retry storm simulator</title>
+<meta name="description" content="Interactive simulator of a retry storm: clients, one or three proxies, a queue and ten server workers. Slow or freeze the server, crash a proxy or the shared counter, change the rules and watch the requests move. Black and white with signal red and cobalt, in light and dark modes.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&family=Roboto:wght@400;500;700&display=swap">
+<script>try{const t=localStorage.getItem("theme");if(t)document.documentElement.dataset.mode=t}catch{}</script>
+<style>
+/* Black and white, plus: --hot for the title and crash blocks, retries, rejections, trouble and the current choice; --cool for clients, first tries, healthy load and served users. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#000);--ink:light-dark(#000,#fff);--soft:light-dark(#595959,#a8a8a8);--line:light-dark(#d9d9d9,#3a3a3a);--field:var(--bg);--panel:var(--bg);--slot:light-dark(#ececec,#262626);--dead:light-dark(#8c8c8c,#7d7d7d);
+--hot:light-dark(#e10600,#ff4438);--main:var(--ink);--onmain:var(--bg);--retry:var(--hot);--bad:var(--hot);--cool:light-dark(#1f3dff,#7590ff);--ok:var(--cool)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+/* The page's own switch wins over any theme set from outside. */
+:root[data-mode=light]{color-scheme:light!important}:root[data-mode=dark]{color-scheme:dark!important}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Roboto,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Poppins,Roboto,sans-serif;font-weight:600;line-height:1.2;margin:0}h1{font-size:clamp(26px,4vw,36px)}h2{font-size:20px}
+p{margin:0;max-width:68ch}
+.band{padding:22px max(4vw,16px)}.in{max-width:1240px;margin:auto}
+button{font:500 15px Roboto,sans-serif;min-height:44px;padding:0 16px;border:1.5px solid var(--ink);border-radius:0;background:var(--panel);color:var(--ink);cursor:pointer}
+button{padding-block:8px}button:hover{background:var(--slot)}button.main,button.main:hover{background:var(--main);color:var(--onmain);border-color:var(--main)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>header h1{font-size:clamp(40px,8.2vw,96px);line-height:.95;letter-spacing:-.045em;text-wrap:balance}header .in>div{display:flex;gap:16px 32px;align-items:center;justify-content:space-between;margin-top:22px;background:var(--bg);color:var(--ink);border-radius:14px;padding:16px 18px}header p{max-width:66ch}header p b{color:var(--cool);font-weight:700}header.band{background:var(--hot);color:var(--bg);padding-block:32px 28px}header button{flex:none;background:var(--ink);color:var(--bg);border-color:var(--ink)}header button:hover{background:var(--bg);color:var(--ink)}header :focus-visible{outline-color:var(--ink)}@media(max-width:560px){header .in>div{display:block}header button{margin-top:14px}}</style>
+<header class="band"><div class="in"><h1>Retry storm simulator</h1><div><p>When a server slows down, <b>clients retry</b>, and the retries <b>keep it overloaded</b> even after it is fixed. Each dot is a request. Break the server, then see <b>whether it recovers</b>.</p><button id="theme">Dark mode</button></div></div></header>
+<style>.stage{padding-block:26px 32px}.stage canvas{display:block;width:100%;margin-top:14px}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin-top:8px}.key i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}.stats>div{position:relative;overflow:hidden;display:flex;align-items:center;gap:2px 10px;background:var(--ink);color:var(--bg);border:3px solid var(--ink);border-radius:14px;padding:5px 10px 11px}.stats>:nth-child(1){background:var(--cool);border-color:var(--cool)}.stats>:nth-child(4){background:var(--bg);color:var(--ink)}.stats>div.alert{background:var(--hot);border-color:var(--hot);color:var(--bg)}
+.stats small{font-size:.58em;letter-spacing:0}.meter{position:absolute;left:0;right:0;bottom:0;height:5px;background:color-mix(in srgb,currentColor 25%,transparent)}.meter i{display:block;height:100%;background:currentColor;transform-origin:0 50%;transition:transform .25s}
+.stats b{display:block;flex:none;font:600 24px/1.2 Poppins,sans-serif;letter-spacing:-.03em;white-space:nowrap;font-variant-numeric:tabular-nums}.stats span{font-size:13px;line-height:1.25}
+@media(max-width:760px){.stats{grid-template-columns:1fr 1fr}.stats>div{flex-direction:column;align-items:flex-start}}
+/* Control deck: each trigger wears the color of the part it hits, and turns red with a draining bar while it is active. */
+.deck{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+.transport{flex:1 1 460px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;padding:8px 0}
+#clock{font:600 clamp(36px,4vw,42px)/1 Poppins,sans-serif;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.keys{display:flex;gap:6px}.keys button{flex:1 1 auto;padding-inline:10px;border-radius:7px;white-space:nowrap}
+#play::before{content:"";display:inline-block;width:11px;height:12px;margin-right:8px;vertical-align:-1px;border:solid currentColor;border-width:0 4px}#play.go::before{border:0;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
+.deck .more{flex:1 1 280px;min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 18px;border:3px solid var(--ink);border-radius:14px;background:var(--ink);color:var(--bg);font:600 18px/1.2 Poppins,sans-serif;text-align:left}.deck .more:hover{background:var(--bg);color:var(--ink)}
+.more::after{content:"";flex:none;width:11px;height:11px;border:solid currentColor;border-width:0 3.5px 3.5px 0;transform:translateY(-3px) rotate(45deg);transition:transform .2s}.more[aria-expanded=true]::after{transform:translateY(3px) rotate(225deg)}
+.deck:has(.pad.live) .more{background:var(--hot);border-color:var(--hot);color:var(--bg)}.pads[hidden]{display:none}
+.pads{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:8px}
+.deck .pad{--c:var(--ink);--t:var(--bg);position:relative;overflow:hidden;flex:1 1 100px;min-height:104px;display:flex;flex-wrap:wrap;justify-content:space-between;align-content:space-between;gap:6px 4px;padding:10px 12px 18px;border:0;border-radius:14px;background:var(--c);color:var(--t);text-align:left;transition:transform .12s}
+.deck .hitC{--c:var(--cool)}.deck .pad.live{--c:var(--hot);--t:var(--bg)}
+.pad>*{pointer-events:none}.pad svg{width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:4.5;overflow:visible}.pad svg *{transition:transform .3s,opacity .3s}
+.pad em{font:600 17px/1.2 Poppins,sans-serif;font-variant-numeric:tabular-nums}.pad strong{flex:0 0 100%;font:600 16px/1.2 Poppins,sans-serif}
+.pad::before,.pad::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:9px;background:currentColor;opacity:.3;transition:height .12s}.pad::after{opacity:0;transform-origin:0 50%;transform:scaleX(var(--left,1))}.pad.live::after{opacity:1}
+.pad:active{transform:translateY(4px)}.pad:active::before{height:5px}
+@media(hover:hover){.pad:hover{transform:translateY(-4px)}.pad:hover:active{transform:translateY(4px)}}
+.pad:is(:hover,.live) .needle{transform:rotate(-80deg)}.needle{transform-origin:20px 30px}
+.pad:is(:hover,.live) .flake{transform:rotate(60deg)}.flake{transform-origin:20px 20px}
+.pad svg .half{fill:currentColor;stroke:none}.pad:is(:hover,.live) .half{transform:translate(-3px,2px) rotate(-7deg)}.pad:is(:hover,.live) .half+.half{transform:translate(4px,-1px) rotate(8deg)}
+.pad.live .tally{opacity:.35}.pad:is(:hover,.live) .rush{animation:rush .5s linear infinite}@keyframes rush{from{transform:translateX(-5px);opacity:.3}to{transform:translateX(5px);opacity:1}}
+@media(max-width:560px){.deck .pad{min-height:96px;padding:9px 10px 17px}.pad svg{width:28px;height:28px}.pad strong,.pad em{font-size:15px}}</style>
+<section class="band stage"><div class="in">
+<div class="deck">
+<div class="transport"><span id="clock">0.0s</span><div class="keys"><button class="main" id="play">Pause</button><button id="step">Step 0.1s</button><button id="reset">Restart</button></div></div>
+<button class="more" id="more" aria-expanded="false" aria-controls="pads">Things you can do</button>
+<div class="pads" id="pads" hidden>
+<button class="pad" id="slow" aria-label="Slow server for 10 seconds"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M4 32a16 16 0 0 1 32 0"/><path class="needle" d="M20 32L29 19"/></svg><em>10s</em><strong>Slow server</strong></button>
+<button class="pad" id="freeze" aria-label="Freeze server for 10 seconds"><svg viewBox="0 0 40 40" aria-hidden="true"><path class="flake" d="M20 3v34M5 11.5l30 17M35 11.5l-30 17"/></svg><em>10s</em><strong>Freeze server</strong></button>
+<button class="pad hitP" id="crash" aria-label="Crash proxy A for 10 seconds"><svg viewBox="0 0 40 40" aria-hidden="true"><path class="half" d="M18 5H4v30h12l5-9-7-8z"/><path class="half" d="M22 5h14v30H20l5-9-7-8z"/></svg><em>10s</em><strong>Crash proxy A</strong></button>
+<button class="pad hitP" id="ctr"><svg viewBox="0 0 40 40" aria-hidden="true"><path class="tally" d="M7 6v28M16 6v28M25 6v28M34 6v28"/><path d="M2 30L39 10"/></svg><em aria-hidden="true"></em><strong>Crash shared counter</strong></button>
+<button class="pad hitC" id="spike" aria-label="Double traffic for 10 seconds"><svg viewBox="0 0 40 40" aria-hidden="true"><path class="rush" d="M6 7l13 13L6 33M21 7l13 13-13 13"/></svg><em>10s</em><strong>Double traffic</strong></button>
+</div></div>
+<canvas id="flow" role="img" aria-label="Requests moving from clients through the proxy into the server queue and workers"></canvas>
+<div class="key"><span><i style="background:var(--cool)"></i>First try</span><span><i style="background:var(--hot)"></i>Retry</span><span><i style="background:var(--dead)"></i>Client gave up</span><span><i style="border:2.5px solid var(--cool)"></i>Answered in time</span><span><b style="color:var(--hot);margin-right:6px">&#10005;</b>Rejected</span></div>
+<div class="stats"><div><b id="sOk">0</b><span>users served per second</span><div class="meter" aria-hidden="true"><i id="mOk"></i></div></div><div><b id="sSent">0</b><span id="sSentL">attempts per second</span><div class="meter" aria-hidden="true"><i id="mSent"></i></div></div><div><b id="sIn">0</b><span id="sInL">in progress</span><div class="meter" aria-hidden="true"><i id="mIn"></i></div></div><div><b id="sOld">0</b><span>oldest wait, clients give up at 1s</span><div class="meter" aria-hidden="true"><i id="mOld"></i></div></div></div>
+</div></section>
+
+<style>.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px 40px}
+fieldset{border:0;padding:0;margin:0}legend{font:600 clamp(20px,3vw,26px)/1.2 Poppins,sans-serif;width:100%;padding:0 0 8px;margin-bottom:14px;border-bottom:5px solid var(--cool)}
+.f{display:block;margin-top:14px}.f span{display:flex;justify-content:space-between;gap:12px;font-weight:500}.f output{font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--hot)}
+.c{display:flex;gap:10px;align-items:flex-start;padding:9px 0;min-height:44px}.c input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--hot)}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);border:1.5px solid var(--ink);border-radius:0;overflow:hidden}.seg label{position:relative;text-align:center;padding:10px 4px;font-weight:600;cursor:pointer}.seg input{position:absolute;inset:0;opacity:0;cursor:pointer}.seg label:has(:checked){background:var(--hot);color:var(--bg)}.seg label:has(:focus-visible){outline:3px solid var(--ink);outline-offset:-3px}
+.two{grid-template-columns:1fr 1fr;margin-top:8px}.f span span{display:inline}.off{opacity:.4}</style>
+<section class="band"><div class="in cols">
+<fieldset><legend>Proxy</legend>
+<div class="seg"><label><input type="radio" name="mode" id="mOff" value="off">None</label><label><input type="radio" name="mode" id="mFixed" value="fixed">Fixed</label><label><input type="radio" name="mode" id="mAuto" value="auto" checked>Adaptive</label></div>
+<div class="seg two" id="numF"><label><input type="radio" name="num" id="n1" value="1" checked>One proxy</label><label><input type="radio" name="num" id="n3" value="3">Three proxies</label></div>
+<label class="f" id="limF"><span><span id="limL">Limit on requests in progress</span> <output id="limitO"></output></span><input type="range" id="limit" min="1" max="200" value="80"></label>
+<div id="skF" style="margin-top:14px"><span style="font-weight:500">Where traffic goes</span><div class="seg" style="margin-top:6px"><label><input type="radio" name="skew" id="k0" value="0" checked>Even</label><label><input type="radio" name="skew" id="k1" value="1">80% to A</label><label><input type="radio" name="skew" id="k2" value="2">80% to B</label></div></div>
+<label class="c" id="shF"><input type="checkbox" id="share"><span>Split the total limit by traffic, using a shared counter</span></label>
+<div id="rules"><label class="f"><span>Slow means longer than <output id="targetO"></output></span><input type="range" id="target" min="150" max="950" step="50" value="500"></label>
+<label class="c"><input type="checkbox" id="old" checked><span>Ignore slow requests sent before the last cut</span></label>
+<label class="c"><input type="checkbox" id="age" checked><span>Check the oldest unanswered request on every arrival</span></label></div>
+</fieldset>
+<fieldset><legend>Clients</legend>
+<label class="f"><span>New requests per second <output id="rateO"></output></span><input type="range" id="rate" min="10" max="150" step="5" value="80"></label>
+<label class="f"><span>Retries per request <output id="retriesO"></output></span><input type="range" id="retries" min="0" max="5" value="3"></label>
+<label class="f"><span>Retry budget, as extra traffic <output id="budgetO"></output></span><input type="range" id="budget" min="0" max="105" step="5" value="105"></label>
+<p style="margin-top:12px;font-size:14px;color:var(--soft)">Clients give up after 1 second and retry at once. The server has 10 workers, each taking 0.1 seconds, so it can finish 100 requests per second.</p>
+</fieldset>
+</div></section>
+
+<style>.exp{background:var(--ink);color:var(--bg);padding-block:30px 34px;margin-top:14px}.exp h2{font-size:clamp(20px,3vw,26px)}#pre{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:8px;margin-top:16px}
+.exp button{background:var(--ink);color:var(--bg);border-color:var(--bg);text-align:left;min-height:52px}.exp button:hover{background:var(--bg);color:var(--ink)}.exp button[aria-pressed=true]{background:var(--hot);color:var(--bg);border-color:var(--hot)}</style>
+<section class="band exp"><div class="in"><h2>Try an experiment</h2><div id="pre"></div>
+</div></section>
+
+<style>.ask{background:var(--hot);color:var(--bg)}.ask h2{font-size:clamp(20px,3vw,26px);max-width:32ch}.ask p{margin-top:10px}.ask button:hover{background:var(--ink);color:var(--bg)}.ask button{background:var(--bg);color:var(--ink);border-color:var(--bg);margin-top:14px}</style>
+<section class="band ask"><div class="in">
+<h2>What happens when the shared counter crashes?</h2>
+<p>Three proxies split one limit of 12, based on how much traffic each one gets. Press the buttons in order, wait about 10 seconds after each, and watch the limits and the number of users served.</p>
+<div class="row"><button id="q1">1. Start with 80% to A</button><button id="q2">2. Crash the counter and move traffic to B</button><button id="q3">3. Bring the counter back</button></div>
+</div></section>
+
+<style>.ch canvas{display:block;width:100%;height:170px;margin-top:8px}.ch p{font-size:14px;color:var(--soft)}
+#log{list-style:none;margin:10px 0 0;padding:0;height:214px;overflow:auto;font-size:15px;border-top:5px solid var(--ink)}#log li{display:grid;grid-template-columns:56px 1fr;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}#log b{font-variant-numeric:tabular-nums}</style>
+<section class="band"><div class="in cols ch">
+<div><h2>Each second</h2><p>Filled: users served. Line: attempts sent.</p><canvas id="c1" role="img" aria-label="Users served and attempts sent per second"></canvas></div>
+<div><h2>Inside the server</h2><p>Filled: requests in progress. Line: the limit, added up across proxies.</p><canvas id="c2" role="img" aria-label="Requests in progress and the limit over time"></canvas></div>
+<div style="grid-column:1/-1"><h2>What happened</h2><ul id="log" tabindex="0" aria-label="Event log"></ul></div>
+</div></section>
+
+<script>
+//CORE
+// Same rules as server.cpp, loadgen.cpp and limiter.h. One tick is 1 ms.
+class Sim{
+  constructor(cfg){this.cfg=cfg;this.t=0;this.q=[];this.head=0;this.w=Array(10).fill(null);this.rr=0;this.px=Array.from({length:cfg.n},(_,i)=>({name:cfg.n>1?'Proxy '+'ABC'[i]+': ':'',waiting:new Set(),limit:cfg.limit,lastCut:-1,up:0,arr:0,report:0,seen:0,sync:0,old:false}));this.ctr={down:0,vals:null};this.to=[];this.toHead=0;
+    this.acc=0;this.tokens=0;this.fault=null;this.spike=0;this.s=this.zero();this.hist=[];this.log=[];this.ev=[];this.down=false}
+  zero(){return{fresh:0,sent:0,ok:0,failed:0,wasted:0,rejected:0}}
+  note(m){this.log.push([this.t,m]);if(this.log.length>200)this.log.shift()}
+  setFault(ms,len,name){this.fault={ms,end:this.t+len};this.note(name)}
+  get limit(){return this.px.reduce((n,p)=>n+(p.up?0:p.limit),0)}
+  get prog(){return this.px.reduce((n,p)=>n+p.waiting.size,0)}
+  first(p){for(const a of p.waiting)return a;return null}
+  oldest(){return this.px.map(p=>this.first(p)).filter(Boolean).sort((a,b)=>a.sent-b.sent)[0]||null}
+  setLimit(v){for(const p of this.px)p.limit=v}
+  get sharing(){return this.cfg.share&&this.cfg.mode==='fixed'&&this.px.length>1}
+  // Every second: report arrivals, read everyone's, and take a matching part of the total.
+  // Counter down: keep the last copy; after 3 s without an update, use equal shares.
+  // A proxy that is silent for 3 s is left out. Same rules as limit_share.h and counter.cpp.
+  sync(){const up=this.px.filter(p=>!p.up),total=this.cfg.limit*this.px.length;
+    if(this.ctr.down){let fell=false;for(const p of up)if(!p.old&&this.t-p.sync>=3000){p.old=true;p.limit=this.cfg.limit;fell=true}
+      if(fell)this.note(`No update for 3s: each proxy falls back to ${this.cfg.limit}`)}
+    else{for(const p of up){p.report=p.arr;p.seen=this.t}
+      const live=this.px.filter(p=>this.t-p.seen<3000),sum=live.reduce((n,p)=>n+p.report,0),spare=Math.max(0,total-live.length);
+      if(live.length){const was=this.px.map(p=>p.limit).join(', ');this.ctr.vals=this.px.map(p=>live.includes(p)?p.report:'-');
+        for(const p of up){p.limit=sum?1+Math.floor(spare*p.report/sum):Math.max(1,Math.floor(total/live.length));p.sync=this.t;p.old=false}
+        const is=this.px.map(p=>p.up?'-':p.limit).join(', ');if(is!==was&&is!==this.said){this.said=is;this.note(`Limits for A, B, C set to ${is}`)}}}
+    for(const p of this.px)p.arr=0}
+  counter(down){if(down===!!this.ctr.down)return;this.ctr.down=down?this.t:0;this.note(down?'Shared counter crashes: proxies keep their last limits':'Shared counter is back')}
+  // The load balancer: even turns, or 8 of every 10 requests to one proxy. Skips a crashed proxy.
+  route(){const n=this.px.length,k=this.rr++;let i=n===1?0:this.cfg.skew?[this.cfg.skew-1,...[0,1,2].filter(j=>j!==this.cfg.skew-1)][Math.max(0,k%10-7)]:k%n;while(this.px[i].up)i=(i+1)%n;return this.px[i]}
+  crash(len){const p=this.px[0];if(p.up||this.px.length<2)return;p.up=this.t+len;this.note('Proxy A crashes: its requests are lost');const l=[...p.waiting];p.waiting.clear();for(const a of l)if(a.live){a.live=false;this.again(a.n)}}
+  cut(p,a,why){if(this.cfg.old&&a.sent<=p.lastCut)return;const b=p.limit;p.limit=Math.max(1,b>>1);p.lastCut=this.t;
+    if(b!==p.limit)this.note(`${p.name}${p.name?'l':'L'}imit cut ${b} to ${p.limit}: ${why} ${((this.t-a.sent)/1000).toFixed(2)}s`)}
+  send(n){const c=this.cfg,p=this.route(),a={n,sent:this.t,live:true,p},k=this.px.indexOf(p);p.arr++;this.s.sent++;
+    if(c.mode!=='off'){
+      if(c.mode==='auto'&&c.age){const o=this.first(p);if(o&&this.t-o.sent>c.target)this.cut(p,o,'oldest request has waited')}
+      if(p.waiting.size>=p.limit){this.s.rejected++;this.ev.push(['no',n,k]);this.again(n);return}}
+    p.waiting.add(a);this.to.push(a);this.q.push(a);this.ev.push(['in',n,k])}
+  again(n){const c=this.cfg;if(n<c.retries){if(c.budget===null)return this.send(n+1);if(this.tokens>=1){this.tokens--;return this.send(n+1)}}this.s.failed++}
+  reply(a,i){const c=this.cfg,p=a.p;
+    if(c.mode==='auto'&&p.waiting.has(a)){if(this.t-a.sent>c.target)this.cut(p,a,'a reply took');else if(p.waiting.size>=p.limit)p.limit=Math.min(200,p.limit+1)}
+    p.waiting.delete(a);if(a.live){a.live=false;this.s.ok++;this.ev.push(['ok',i])}else{this.s.wasted++;this.ev.push(['waste',i])}}
+  tick(){const c=this.cfg;this.t++;
+    if(this.fault&&this.t>=this.fault.end){this.fault=null;this.note('Server is back to full speed')}
+    if(this.spike&&this.t>=this.spike){this.spike=0;this.note('Traffic is back to normal')}
+    for(const p of this.px)if(p.up&&this.t>=p.up){p.up=0;p.limit=c.limit;p.lastCut=-1;p.sync=this.t;p.old=false;this.note('Proxy A is back')}
+    if(this.t%1000===0&&this.sharing)this.sync();
+    const ms=this.fault?this.fault.ms:100;
+    for(let i=0;i<10;i++){let w=this.w[i];if(w&&this.t>=w.end){this.w[i]=null;this.reply(w.a,i)}
+      if(!this.w[i]&&this.head<this.q.length){const a=this.q[this.head++];this.w[i]={a,start:this.t,end:this.t+ms};this.ev.push(['go',a.n,a.live])}}
+    if(this.head>5000){this.q.splice(0,this.head);this.head=0}
+    this.acc+=c.rate*(this.spike?2:1)/1000;
+    while(this.acc>=1){this.acc--;this.s.fresh++;if(c.budget!==null)this.tokens=Math.min(10,this.tokens+c.budget);this.send(0)}
+    while(this.toHead<this.to.length&&this.to[this.toHead].sent+1000<=this.t){const a=this.to[this.toHead++];if(a.live){a.live=false;this.again(a.n)}}
+    if(this.toHead>5000){this.to.splice(0,this.toHead);this.toHead=0}
+    if(this.t%1000===0){const s=this.s;this.hist.push({...s,limit:this.limit,prog:this.prog,bad:!!(this.fault||this.spike||this.px[0].up)});if(this.hist.length>90)this.hist.shift();
+      if(!this.down&&s.ok<s.fresh*.5&&this.t>1000){this.down=true;this.note(`Outage: only ${s.ok} of ${s.fresh} users served`)}
+      else if(this.down&&s.ok>=s.fresh*.95){this.down=false;this.note(`Recovered: ${s.ok} users served per second`)}
+      this.s=this.zero()}}
+}
+//END
+</script>
+<script>{
+const $=i=>document.getElementById(i),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const cfg={},read=()=>{cfg.mode=document.querySelector('[name=mode]:checked').value;cfg.limit=+$('limit').value;cfg.target=+$('target').value;cfg.n=+document.querySelector('[name=num]:checked').value;cfg.skew=+document.querySelector('[name=skew]:checked').value;cfg.share=$('share').checked;cfg.old=$('old').checked;cfg.age=$('age').checked;cfg.rate=+$('rate').value;cfg.retries=+$('retries').value;const b=+$('budget').value;cfg.budget=b>100?null:b/100;
+  $('limitO').textContent=cfg.limit;$('targetO').textContent=(cfg.target/1000).toFixed(2)+'s';$('rateO').textContent=cfg.rate;$('retriesO').textContent=cfg.retries;$('budgetO').textContent=cfg.budget===null?'no limit':b+'%';
+  $('limF').classList.toggle('off',cfg.mode==='off');$('rules').classList.toggle('off',cfg.mode!=='auto');for(const i of['target','old','age'])$(i).disabled=cfg.mode!=='auto';$('limit').disabled=cfg.mode==='off';const three=cfg.n>1&&cfg.mode!=='off';const sh=three&&cfg.mode==='fixed';$('shF').style.display=sh?'':'none';$('ctr').style.display=sh&&cfg.share?'':'none';if(sh&&cfg.share)$('limitO').textContent=`${cfg.limit} each, ${cfg.limit*3} total`;$('limL').textContent=cfg.n>1?(sh&&cfg.share?'Equal share':'Limit for each proxy'):'Limit on requests in progress';$('numF').classList.toggle('off',cfg.mode==='off');$('skF').style.display=three?'':'none';$('crash').style.display=three?'':'none';if(cfg.mode==='off')cfg.n=1};
+read();
+let sim,parts=[],on=true,last=0,carry=0,logN=-1;
+const fresh=()=>{sim=new Sim(cfg);parts=[];carry=0;logN=-1;for(let i=0;i<5000;i++)sim.tick();sim.ev=[];sim.note('Healthy: every user is served')};
+fresh();
+for(const e of document.querySelectorAll('input'))e.addEventListener('input',()=>{mark(-1);read();if(sim.px.length!==cfg.n)fresh();else if(e.id==='limit'||e.name==='mode'||e.id==='share'){sim.setLimit(cfg.limit);for(const p of sim.px){p.sync=sim.t;p.old=false;p.arr=0}}});
+const play=v=>{on=v;$('play').textContent=on?'Pause':'Play';$('play').classList.toggle('go',!on)};
+$('play').onclick=()=>play(!on);$('step').onclick=()=>{play(false);run(100)};$('reset').onclick=()=>{fresh();play(true)};
+const slow=()=>sim.setFault(1000,10000,'Server slows: each request now takes 1s'),freeze=()=>sim.setFault(10000,10000,'Server freezes: requests get stuck'),spike=()=>{sim.spike=sim.t+10000;sim.note('Traffic doubles')};
+$('slow').onclick=()=>{slow();play(true)};$('freeze').onclick=()=>{freeze();play(true)};$('ctr').onclick=()=>{sim.counter(!sim.ctr.down);play(true)};$('crash').onclick=()=>{sim.crash(10000);play(true)};$('spike').onclick=()=>{spike();play(true)};
+$('more').onclick=()=>{const p=$('pads');p.hidden=!p.hidden;$('more').setAttribute('aria-expanded',!p.hidden)};
+const base={mode:'auto',limit:80,target:500,old:true,age:true,rate:80,retries:3,budget:105,n:1,skew:0,share:false};
+function mark(i){for(const b of $('pre').children)b.setAttribute('aria-pressed',+b.dataset.i===+i)}
+const set=o=>{mark(-1);o={...base,...o};$({off:'mOff',fixed:'mFixed',auto:'mAuto'}[o.mode]).checked=true;for(const k of['limit','target','rate','retries','budget'])$(k).value=o[k];$('n'+o.n).checked=true;$('k'+o.skew).checked=true;$('share').checked=o.share;$('old').checked=o.old;$('age').checked=o.age;read();fresh();play(true);scrollTo({top:0,behavior:calm?'auto':'smooth'})};
+const pre=[['No proxy: never recovers',{mode:'off'},slow],['No proxy, no retries: slow recovery',{mode:'off',retries:0},slow],['Fixed limit of 80',{mode:'fixed'},slow],['Adaptive, no extra rules',{old:false,age:false},slow],['Adaptive, both rules (final design)',{},slow],['Final design in a freeze',{},freeze],['No proxy, 10% retry budget',{mode:'off',budget:10},slow],['Three proxies, small limits, uneven traffic',{mode:'fixed',n:3,limit:4,skew:1},()=>{}],['Three proxies, small limits, one crashes',{mode:'fixed',n:3,limit:4},()=>sim.crash(10000)],['Three proxies, shared counter, uneven traffic',{mode:'fixed',n:3,limit:4,skew:1,share:true},()=>{}],['Three adaptive proxies',{n:3},slow]];
+$('pre').innerHTML=pre.map((p,i)=>`<button data-i="${i}">${p[0]}</button>`).join('');
+$('pre').onclick=e=>{const i=e.target.dataset.i;if(i){set(pre[i][1]);mark(i);pre[i][2]()}};
+const top=()=>scrollTo({top:0,behavior:calm?'auto':'smooth'}),go=()=>set({mode:'fixed',n:3,limit:4,skew:1,share:true});$('q1').onclick=go;$('q2').onclick=()=>{if(!sim.sharing)go();$('k2').checked=true;mark(-1);read();sim.counter(true);play(true);top()};$('q3').onclick=()=>{if(!sim.sharing)go();sim.counter(false);play(true);top()};
+
+function run(ms){for(let i=0;i<ms;i++)sim.tick();
+  if(!calm&&L)for(const[k,n,m]of sim.ev){if(parts.length>500)break;const j=()=>(Math.random()-.5)*26;
+    if(k==='in')parts.push({p:L.in[m]||L.in[0],k:n?'retry':'cool',a:0,d:.9,j:j()*L.s});
+    if(k==='go')parts.push({p:L.go,k:m?(n?'retry':'cool'):'dead',a:0,d:.35,j:j()/2});
+    if(k==='no')parts.push({p:L.no[m]||L.no[0],k:'bad',k0:n?'retry':'cool',a:0,d:.7,j:j()*L.s});
+    if(k==='ok'||k==='waste')parts.push({p:L.out,k:k==='ok'?'ok':'dead',a:0,d:1.4,j:j()/2,o:1})}
+  sim.ev=[]}
+let col={},L=null;
+const probe=document.createElement('i');probe.hidden=true;document.body.append(probe);
+const theme=()=>{for(const k of['ink','soft','line','retry','dead','ok','bad','panel','field','slot','cool']){probe.style.color=`var(--${k})`;col[k]=getComputedStyle(probe).color}};
+const dark=()=>{const d=document.documentElement.dataset,t=d.mode||d.theme;return t?t==='dark':matchMedia('(prefers-color-scheme:dark)').matches},label=()=>{$('theme').textContent=dark()?'Light mode':'Dark mode'};
+$('theme').onclick=()=>{const t=dark()?'light':'dark';document.documentElement.dataset.mode=t;try{localStorage.setItem('theme',t)}catch{}};
+theme();label();new MutationObserver(()=>{theme();label()}).observe(document.documentElement,{attributes:true});matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>{theme();label()});
+const fit=(c,h)=>{const r=devicePixelRatio||1,w=c.clientWidth;if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r);c.style.height=h+'px'}const x=c.getContext('2d');x.setTransform(r,0,0,r,0,0);x.clearRect(0,0,w,h);return[x,w,h]};
+// A point part of the way along a path, by distance.
+const along=(pts,f)=>{const d=pts.slice(1).map((p,i)=>Math.hypot(p[0]-pts[i][0],p[1]-pts[i][1]));let s=f*d.reduce((a,b)=>a+b,0),i=0;while(i<d.length-1&&s>d[i])s-=d[i++];const u=d[i]?Math.min(1,s/d[i]):0,A=pts[i],B=pts[i+1];return[A[0]+(B[0]-A[0])*u,A[1]+(B[1]-A[1])*u]};
+// Wide: left to right, answers return underneath. Phone: top to bottom, answers return up the right side.
+function flow(){const cv=$('flow'),wide=cv.clientWidth>=600,sh=sim.sharing,[x,W,H]=fit(cv,wide?(sh?418:360):(sh?582:526)),off=cfg.mode==='off',many=sim.px.length>1,bw=W-34;
+  const R=wide?{c:[0,0,W*.17,290],p:[W*.24,0,W*.2,290],q:[W*.51,0,W*.25,290],w:[W*.83,0,W*.17,290]}
+    :{c:[0,0,bw,64],p:[0,96,bw,118],q:[0,246,bw,150],w:[0,428,bw,96]};
+  const cells=sim.px.map((_,i)=>{const[a,b,w,h]=R.p;if(!many)return R.p;const s=((wide?h:w)-16)/3;return wide?[a,b+i*(s+8),w,s]:[a+i*(s+8),b,s,h]});
+  const lane=cells.map(r=>wide?r[1]+r[3]/2:many?r[0]+r[2]-22:r[0]+r[2]*.8),lw=many?(wide?32:26):44;
+  const pt=(u,v)=>wide?[u,v]:[v,u],k=wide?0:1,end=r=>r[k]+r[k+2],half=wide?145:bw/2,cx=R.c[2]/2,wx=R.w[0]+R.w[2]/2;
+  L={s:many?.55:1,in:lane.map(v=>[pt(end(R.c),v),pt(R.q[k],v)]),no:lane.map(v=>[pt(end(R.c),v),pt(R.p[k],v),pt(end(R.c),v)]),go:[pt(end(R.q),half),pt(R.w[k],half)],
+    out:wide?[[wx,290],[wx,324],[cx,324],[cx,290]]:[[bw,476],[W-13,476],[W-13,32],[bw,32]]};
+  x.textBaseline='alphabetic';x.setLineDash([]);
+  const text=(s,X,Y,size,c,al='left',max)=>{x.font=size>14?`600 ${size}px Poppins,sans-serif`:`500 ${size}px Roboto,sans-serif`;x.textAlign=al;x.fillStyle=c;x.fillText(s,X,Y,max)};
+  const block=(r,c,q=14)=>{x.fillStyle=c;x.beginPath();x.roundRect(...r,q);x.fill()};
+  const inside=(r,q,draw)=>{x.save();x.beginPath();x.roundRect(...r,q);x.clip();draw();x.restore()};
+  const outline=(r,dash)=>{x.strokeStyle=col.ink;x.lineWidth=3;x.setLineDash(dash?[8,6]:[]);x.beginPath();x.roundRect(r[0]+1.5,r[1]+1.5,r[2]-3,r[3]-3,12.5);x.stroke();x.setLineDash([])};
+  const pipe=(pts,w)=>{x.strokeStyle=col.slot;x.lineJoin='round';x.lineWidth=w;x.beginPath();pts.forEach((p,i)=>x[i?'lineTo':'moveTo'](...p));x.stroke()};
+  const gauge=(X,Y,w,h,n,lim,m)=>inside([X,Y,w,h],Math.min(6,h/3),()=>{block([X,Y,w,h],col.slot,0);block([X,Y,w*n/m,h],n>lim?col.bad:col.ok,0);block([X+Math.max(0,w*lim/m-4),Y,4,h],col.ink,0)});
+  const qn=sim.q.length-sim.head,big=w=>Math.round(Math.min(60,w*.36));
+  pipe(L.out,wide?28:24);pipe(L.go,44);
+  if(wide)text('Answers back to clients',W/2,354,13,col.soft,'center');
+  {const[a,b,w,h]=R.c,v=cfg.rate*(sim.spike?2:1);block(R.c,col.cool);text('Clients',a+14,b+28,17,col.panel);
+    if(wide){text(v,a+14,h-42,big(w),col.panel,'left',w-28);text('new users/s',a+14,h-18,14,col.panel,'left',w-28)}else{text('new users/s',a+14,b+48,13,col.panel);text(v,a+w-14,b+46,38,col.panel,'right')}}
+  cells.forEach((r,i)=>{const p=sim.px[i],[a,b,w,h]=r,n=p.waiting.size,down=!!p.up,c=col.ink,name=many?(wide?'Proxy ':'')+'ABC'[i]:off?'No proxy':'Proxy';
+    pipe(down?[L.in[i][0],pt(r[k],lane[i])]:L.in[i],lw);outline(r,off||down);
+    if(down){text(wide?name+' crashed':name,a+14,b+(wide?20:24),16,c,'left',w-24);if(!wide)text('crashed',a+10,b+48,13,c,'left',w-46);return}
+    if(many){const m=Math.max(20,n,p.limit),s=`${n} of ${p.limit}`;
+      if(wide){text(name,a+12,b+21,16,c,'left',w*.5);text(s,a+w-12,b+21,16,c,'right',w*.4);gauge(a+12,b+h-20,w-24,12,n,p.limit,m)}
+      else{text(name,a+10,b+26,18,c);text(s,a+10,b+50,13,c,'left',w-48);gauge(a+10,b+h-30,w-50,18,n,p.limit,m)}return}
+    const m=Math.max(100,n,p.limit);text(name,a+14,b+28,17,c);
+    if(wide){text(n,a+14,b+84,Math.min(52,big(w)),c,'left',w-28);text('in progress',a+14,b+108,14,c);text(off?'No limit':`Limit ${p.limit}`,a+14,b+198,17,c);if(!off)gauge(a+14,b+212,w-28,58,n,p.limit,m)}
+    else{const g=lane[i]-22-28;text(n,a+14,b+66,38,c,'left',90);text(off?'in progress, no limit':`in progress, limit ${p.limit}`,a+14,b+85,13,c);if(!off)gauge(a+14,b+94,g,14,n,p.limit,m)}});
+  if(sh){const r=wide?[W*.24,370,W*.52,46]:[0,536,bw,46],d=sim.ctr.down,v=sim.ctr.vals,c=d?col.panel:col.ink;
+    if(wide){x.strokeStyle=d?col.bad:col.ink;x.lineWidth=4;x.setLineDash(d?[6,6]:[]);x.beginPath();x.moveTo(W*.26,290);x.lineTo(W*.26,370);x.stroke();x.setLineDash([])}
+    if(d)block(r,col.bad);else outline(r);text('Shared counter',r[0]+14,r[1]+29,16,c,'left',r[2]*.44);text(d?`Down for ${((sim.t-d)/1000).toFixed(0)}s`:v?`A ${v[0]}  B ${v[1]}  C ${v[2]} per sec`:'waiting',r[0]+r[2]-14,r[1]+28,14,c,'right',r[2]*.46)}
+  outline(R.q);text('Queue',R.q[0]+14,R.q[1]+30,17,col.ink);text(qn,R.q[0]+R.q[2]-14,R.q[1]+36,30,qn>50?col.bad:col.ink,'right',R.q[2]*.5);
+  block(R.w,sim.fault?col.bad:col.ink);text(sim.fault?(sim.fault.ms>5000?'Workers: frozen':'Workers: slow'):'Workers',R.w[0]+12,R.w[1]+27,17,col.panel,'left',R.w[2]-20);
+  x.textAlign='center';const Q=[R.q[0]+4,R.q[1]+42,R.q[2]-8,R.q[3]-46],T=[R.w[0]+4,R.w[1]+36,R.w[2]-8,R.w[3]-40];
+  {const[a,b,w,h]=Q,g=14,nx=Math.floor((w-14)/g),ny=Math.floor((h-(qn>nx*Math.floor((h-14)/g)?34:14))/g),max=nx*ny;
+    for(let i=0;i<max;i++){const r=sim.q[sim.head+i],X=a+13+(i%nx)*g,Y=b+13+Math.floor(i/nx)*g;x.beginPath();x.arc(X,Y,i<qn?5:2,0,7);if(i>=qn){x.fillStyle=col.line;x.fill()}else if(r.live){x.fillStyle=r.n?col.retry:col.cool;x.fill()}else{x.fillStyle=col.dead;x.fill()}}
+    x.fillStyle=col.ink;x.font='500 13px Roboto,sans-serif';if(qn>max)x.fillText(`+${qn-max} more`,a+w/2,b+h-9);}
+  {const[a,b,w,h]=T,nx=wide?2:5,ny=10/nx,cw=(w-12)/nx,ch=(h-12)/ny;
+    sim.w.forEach((j,i)=>{const X=a+6+(i%nx)*cw+3,Y=b+6+Math.floor(i/nx)*ch+3;inside([X,Y,cw-6,ch-6],5,()=>{x.fillStyle=col.panel;x.fillRect(X,Y,cw-6,ch-6);if(j){x.fillStyle=j.a.live?(j.a.n?col.retry:col.cool):col.dead;x.fillRect(X,Y,(cw-6)*Math.min(1,(sim.t-j.start)/(j.end-j.start)),ch-6)}})})}
+  for(const p of parts){const f=Math.min(1,p.a/p.d),dx=p.o||!wide?p.j:0,dy=p.o||wide?p.j:0,[px,py]=along(p.p,f),X=px+dx,Y=py+dy,k=f<.5&&p.k0||p.k;x.strokeStyle=x.fillStyle=col[k];
+    if(k!=='bad'){const[tx,ty]=along(p.p,Math.max(0,f-(p.o?.025:.08)));x.globalAlpha=.35;x.lineWidth=5;x.beginPath();x.moveTo(tx+dx,ty+dy);x.lineTo(X,Y);x.stroke();x.globalAlpha=1}
+    x.beginPath();x.lineWidth=2.5;
+    if(k==='bad'){x.moveTo(X-4.5,Y-4.5);x.lineTo(X+4.5,Y+4.5);x.moveTo(X+4.5,Y-4.5);x.lineTo(X-4.5,Y+4.5);x.stroke()}
+    else if(k==='ok'){x.arc(X,Y,4.5,0,7);x.fillStyle=col.panel;x.fill();x.stroke()}
+    else{x.arc(X,Y,5,0,7);x.fill()}}}
+function chart(id,area,line,cArea){const[x,W,H]=fit($(id),170),h=sim.hist.slice(-60),N=60,l=38,b=22,m=Math.max(100,...h.map(d=>Math.max(d[area],line==='limit'&&cfg.mode==='off'?0:d[line])))*1.08,X=i=>l+(W-l-4)*i/(N-1),Y=v=>H-b-(H-b-8)*v/m;
+  x.font='13px Roboto,sans-serif';h.forEach((d,i)=>{if(d.bad){x.fillStyle=col.slot;x.fillRect(X(Math.max(0,i-1)),8,X(i)-X(Math.max(0,i-1))+.5,H-b-8)}});
+  x.fillStyle=col.soft;x.strokeStyle=col.line;x.lineWidth=1;x.textAlign='right';for(const v of[0,m/2.16,m/1.08]){x.fillText(v>=1000?(v/1000).toFixed(1)+'k':Math.round(v),l-6,Y(v)+4);x.beginPath();x.moveTo(l,Y(v));x.lineTo(W,Y(v));x.stroke()}
+  if(h.length>1){x.beginPath();x.moveTo(X(0),Y(0));h.forEach((d,i)=>x.lineTo(X(i),Y(d[area])));x.lineTo(X(h.length-1),Y(0));x.globalAlpha=.85;x.fillStyle=cArea;x.fill();x.globalAlpha=1;
+    if(line!=='limit'||cfg.mode!=='off'){x.beginPath();h.forEach((d,i)=>x[i?'lineTo':'moveTo'](X(i),Y(d[line])));x.strokeStyle=col.ink;x.lineWidth=2.5;x.stroke()}}
+  x.fillStyle=col.soft;x.textAlign='left';x.fillText(Math.max(0,sim.t/1000-h.length|0)+'s',l,H-4);x.textAlign='right';x.fillText((sim.t/1000|0)+'s',X(Math.max(3,h.length-1)),H-4)}
+function ui(){const d=sim.hist.at(-1),o=sim.oldest();$('clock').textContent=(sim.t/1000).toFixed(1)+'s';const pad=(i,ms,idle='10s')=>{const b=$(i),v=ms>0;b.classList.toggle('live',v);b.querySelector('em').textContent=v?(ms/1000).toFixed(1)+'s':idle;b.style.setProperty('--left',v?Math.min(1,ms/10000).toFixed(3):1)},left=sim.fault?sim.fault.end-sim.t:0,ice=!!sim.fault&&sim.fault.ms>5000;pad('slow',ice?0:left);pad('freeze',ice?left:0);pad('crash',sim.px[0].up?sim.px[0].up-sim.t:0);pad('spike',sim.spike?sim.spike-sim.t:0);pad('ctr',sim.ctr.down?sim.t-sim.ctr.down+1:0,'');$('ctr').querySelector('strong').textContent=sim.ctr.down?'Restore shared counter':'Crash shared counter';$('sOk').innerHTML=`${d.ok}<small> of ${d.fresh}</small>`;const cap=sim.fault?10000/sim.fault.ms:100,lim=cfg.mode==='off'?100:sim.limit,age=o?(sim.t-o.sent)/1000:0,fill=(i,v)=>{$(i).style.transform=`scaleX(${Math.max(0,Math.min(1,v||0)).toFixed(3)})`};$('sSentL').textContent=`attempts per second, server can finish ${cap}`;fill('mOk',d.ok/d.fresh);fill('mSent',d.sent/cap);fill('mIn',sim.prog/lim);fill('mOld',age);$('sIn').parentNode.classList.toggle('alert',sim.prog>lim);$('sOld').parentNode.classList.toggle('alert',age>1);$('sSent').textContent=d.sent;$('sOk').parentNode.classList.toggle('alert',d.ok<d.fresh*.9);$('sSent').parentNode.classList.toggle('alert',d.sent>d.fresh*1.5);$('sIn').textContent=sim.prog;$('sInL').textContent=cfg.mode==='off'?'in progress, no limit':sim.px.length>1?`in progress, combined limit ${sim.limit}`:`in progress, limit ${sim.limit}`;$('sOld').textContent=(o?(sim.t-o.sent)/1000:0).toFixed(1)+'s';
+  const k=sim.log.length?sim.log.at(-1)[0]+':'+sim.log.length:0;if(k!==logN){logN=k;$('log').replaceChildren(...sim.log.slice().reverse().map(([t,m])=>{const l=document.createElement('li'),b=document.createElement('b'),s=document.createElement('span');b.textContent=(t/1000).toFixed(1)+'s';s.textContent=m;l.append(b,s);return l}))}}
+function frame(now){const dt=Math.min(60,now-last);last=now;if(on){carry+=dt;const n=Math.floor(carry);carry-=n;run(n);for(const p of parts)p.a+=dt/1000;parts=parts.filter(p=>p.a<p.d)}
+  flow();chart('c1','ok','sent',col.ok);chart('c2','prog','limit',col.cool);ui();requestAnimationFrame(frame)}
+requestAnimationFrame(t=>{last=t;frame(t)});
+}</script>
+</body></html>
